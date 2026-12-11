@@ -1,0 +1,759 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>C172 Panel Layout Editor</title>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/socket.io/4.0.1/socket.io.js"></script>
+    <style>
+        body {
+            background-color: #111;
+            color: white;
+            overflow: hidden;
+            margin: 0;
+            padding: 0;
+            user-select: none;
+            font-family: sans-serif;
+        }
+
+        /* Controls */
+        .controls {
+            position: fixed;
+            bottom: 20px;       /* Anchors to the bottom instead of top */
+            left: 50%;          /* Pushes the left edge to the exact center of the screen */
+            transform: translateX(-50%); /* Shifts it left by half its own width for perfect centering */
+            z-index: 9999;
+            display: flex;
+            gap: 10px;
+            background: #1a1a1a;
+            padding: 15px;
+            border-radius: 8px;
+            border: 1px solid #333;
+        }
+        .btn {
+            padding: 10px 15px;
+            border-radius: 5px;
+            border: none;
+            color: white;
+            font-weight: bold;
+            cursor: pointer;
+        }
+        .btn-blue { background-color: #2563eb; }
+        .btn-red { background-color: #dc2626; }
+        .btn-green { background-color: #16a34a; }
+        .hidden { display: none; }
+
+        /* Calibration Mode */
+        .calibration-active .gauge-wrapper {
+            border: 2px dashed #f1c40f;
+            background-color: rgba(241, 196, 15, 0.1);
+            resize: both;
+            overflow: hidden;
+            cursor: grab;
+        }
+        .calibration-active .gauge-wrapper:active { cursor: grabbing; }
+
+        /* Gauges */
+        .gauge-wrapper {
+            position: absolute;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            text-align: center;
+        }
+        .circular { border-radius: 50%; }
+        .rectangular { border-radius: 10px; }
+
+        .gauge-placeholder {
+            width: 100%;
+            height: 100%;
+            background-color: #1a1a1a;
+            border: 4px solid #333;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            pointer-events: none;
+            color: #888;
+            box-sizing: border-box;
+        }
+        .circular .gauge-placeholder { border-radius: 50%; }
+        .rectangular .gauge-placeholder { border-radius: 10px; }
+        .gauge-placeholder span { font-size: 0.8rem; color: #555; margin-top: 4px; }
+
+        /* Image Layers */
+        .gauge-layer {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            object-fit: contain;
+            pointer-events: none;
+        }
+
+        /* Custom Attitude Indicator */
+        .attitude-container {
+            position: absolute;
+            top: 0; left: 0; width: 100%; height: 100%;
+            border-radius: 50%;
+            overflow: hidden;
+            border: 8px solid #333;
+            background: #111;
+            box-sizing: border-box;
+            pointer-events: none;
+        }
+        .attitude-pitch-layer {
+            position: absolute;
+            width: 100%;
+            height: 200%;
+            top: -50%;
+            left: 0;
+            transition: transform 0.1s linear;
+        }
+        .sky-half { height: 50%; background-color: #3498db; }
+        .ground-half { height: 50%; background-color: #8B4513; border-top: 2px solid white; box-sizing: border-box; }
+        .attitude-reference-mark {
+            position: absolute;
+            top: 50%; left: 50%;
+            width: 120px; height: 4px;
+            background-color: #f1c40f;
+            transform: translate(-50%, -50%);
+            z-index: 10;
+        }
+    </style>
+</head>
+<body>
+    <div class="controls">
+        <button id="toggle-calibration" class="btn btn-blue">Enable Calibration Mode</button>
+        <button id="export-layout" class="btn btn-green hidden">Export Layout to Screen</button>
+    </div>
+
+    <!-- MAIN SIX PACK -->
+    <!-- AIRSPEED INDICATOR -->
+    <div id="gauge-airspeed" class="gauge-wrapper circular" style="top: 57px; left: 466px; width: 254px; height: 256px;">
+        
+        <!-- Layer 1: True Airspeed Background Ring (Zero at Top Dead Center) -->
+        <img src="/static/AirSpeedBack.png" id="asi-tas-ring" class="gauge-layer" style="z-index: 1; transform-origin: center center;">
+        
+        <!-- Layer 2: Fixed Front Panel (Knots scale, color arcs, and window cutout) -->
+        <img src="/static/AirspeedFrontPanel.png" class="gauge-layer" style="z-index: 2;">
+        
+        <!-- Layer 3: Airspeed Needle -->
+        <img src="/static/TachNeedle.png" id="airspeed-needle" class="gauge-layer" style="z-index: 3; transform-origin: center center;">
+        
+    </div>
+    
+    <!-- ATTITUDE INDICATOR (Top Center) -->
+    <div id="gauge-attitude" class="gauge-wrapper circular" style="top: 56px; left: 781px; width: 258px; height: 257px; border-radius: 50%; overflow: hidden;">
+        
+        <!-- Layer 1: The Container handles ROLL rotation -->
+        <div id="attitude-roll-container" style="position: absolute; top: 0; left: 0; width: 100%; height: 100%; transform-origin: center center; z-index: 1;">
+            
+            <!-- Layer 1a: The Wrapper handles PITCH translation (Up/Down only) -->
+            <div id="attitude-pitch-card" style="position: absolute; top: 0; left: 0; width: 100%; height: 100%;">
+                
+                <!-- The Background Image stays perfectly centered in the wrapper -->
+                <!-- Added width: 140% back in so you don't run out of sky on steep climbs -->
+                <img src="/static/HorizonBackgroundCard.png" style="position: absolute; width: 140%; left: 50%; top: 46%; transform: translate(-50%, -50%);">
+            </div>
+            
+        </div>
+        
+        <!-- Layer 2: The Outer Ring (Bank angle tick marks) -->
+        <img src="/static/HorizonRing.png" id="attitude-roll-ring" class="gauge-layer" style="z-index: 2;">
+        
+        <!-- Layer 3: The Fixed Mask (Airplane crosshair and center dot) -->
+        <img src="/static/HorizonMask.png" class="gauge-layer" style="z-index: 3;">
+        
+    </div>
+    
+   <!-- ALTIMETER -->
+    <div id="gauge-altimeter" class="gauge-wrapper circular" style="top: 57px; left: 1095px; width: 259px; height: 261px;">
+        
+        <!-- Layer 1: QNH Barometric Pressure Ring (Off-center pivot) -->
+        <img src="/static/AltQNHRing.png" id="alt-qnh-ring" class="gauge-layer" style="z-index: 1; transform-origin: 48.24% 50%;">
+        
+        <!-- Layer 2: Fixed Dial Face (with window cutout for QNH) -->
+        <img src="/static/AltDial.png" class="gauge-layer" style="z-index: 2;">
+        
+        <!-- Layer 3: 10,000s Pointer (Wedge/Triangle) -->
+        <img src="/static/Alt10kNeedle.png" id="alt-10000s-needle" class="gauge-layer" style="z-index: 3; transform-origin: center center; transition: transform 0.1s linear;">
+        
+        <!-- Layer 4: 1,000s Pointer (Short/Stubby) -->
+        <img src="/static/Alt1000sNeedle.png" id="alt-1000s-needle" class="gauge-layer" style="z-index: 4; transform-origin: center center; transition: transform 0.1s linear;">
+        
+        <!-- Layer 5: 100s Pointer (Long/Thin) -->
+        <img src="/static/Alt100sNeedle.png" id="alt-100s-needle" class="gauge-layer" style="z-index: 5; transform-origin: center center; transition: transform 0.1s linear;">
+        
+    </div>
+    
+    <div id="gauge-turn" class="gauge-wrapper circular" style="top: 392px; left: 462px; width: 260px; height: 257px;">
+        
+        <!-- Circular Mask: Hides the square corners of the beige background -->
+        <div style="position: absolute; top: 0; left: 0; width: 100%; height: 100%; border-radius: 50%; overflow: hidden; z-index: 1; pointer-events: none;">
+            <!-- Layer 1: Ball & Background (Translates left/right for slip) -->
+            <img src="/static/TurnCorodinatorBallAndBG.png" id="turn-ball-bg" class="gauge-layer" style="z-index: 1;">
+        </div>
+        
+        <!-- Layer 2: Center Face Mask (Static, cuts out the tube window) -->
+        <img src="/static/TurnCorodinatorCentreMask.png" class="gauge-layer" style="z-index: 2;">
+        
+        <!-- Layer 3: Airplane (Rotates for turn rate) -->
+        <img src="/static/TurnCorodinatorPlane.png" id="turn-airplane" class="gauge-layer" style="z-index: 3; transform-origin: center    center; transition: transform 0.0s ease-out;">
+        
+        <!-- Layer 4: Fixed Bezel (Static) -->
+        <img src="/static/TurnCorodinatorBezel.png" class="gauge-layer" style="z-index: 4;">
+    </div>
+
+    <!-- HEADING INDICATOR (Bottom Center) -->
+    <div id="gauge-heading" class="gauge-wrapper circular" style="top: 392px; left: 781px; width: 258px; height: 258px;">
+        <!-- Layer 1: Rotating Compass Card -->
+        <img src="/static/HeadingBack.png" id="heading-card" class="gauge-layer" style="z-index: 1; transform-origin: center center; transition: transform 0.1s linear;">
+        
+        <!-- Layer 2: Rotating Orange Heading Bug -->
+        <img src="/static/HeadingBug.png" id="heading-bug" class="gauge-layer" style="z-index: 2; transform-origin: center center; transition: transform 0.1s linear;">
+        
+        <!-- Layer 3: Static Airplane Marker -->
+        <img src="/static/HeadingNeedle.png" class="gauge-layer" style="z-index: 3;">
+    </div>
+
+    <!-- VERTICAL SPEED INDICATOR (Bottom Right) -->
+    <div id="gauge-vsi" class="gauge-wrapper circular" style="top: 392px; left: 1095px; width: 258px; height: 258px;">
+        <!-- Layer 1: Background Plate -->
+        <img src="/static/VerticalSpeedIndicatorBack.png" class="gauge-layer" style="z-index: 1;">
+        
+        <!-- Layer 2: Center-Pivoting Needle -->
+        <img src="/static/VSINeedle.png" id="vsi-needle" class="gauge-layer" style="z-index: 2; transform-origin: center center; transition: transform 0.1s ease-out;">
+    </div>   
+    
+
+    <!-- NAVIGATION GAUGES -->
+    <!-- VOR 1 -->
+    <div id="gauge-nav1" class="gauge-wrapper circular" style="top: 55px; left: 1407px; width: 258px; height: 261px;">
+        <!-- Layer 1: Absolute Background -->
+        <img src="/static/VorBlackBackgroundMask.png" class="gauge-layer" style="z-index: 1;">
+        
+        <!-- Layer 2: TO/FROM and GS Flags (Translate up/down) -->
+        <img src="/static/Vor1MidOnOffMarker.png" id="nav1-tofrom" class="gauge-layer" style="z-index: 2; transition: transform 0.2s;">
+        <img src="/static/Vor1RightOnOffMarker.png" id="nav1-gs-flag" class="gauge-layer" style="z-index: 2; transition: transform 0.2s;">
+        
+        <!-- Layer 3: Center Face Mask (Hides the edges of the flags) -->
+        <img src="/static/Vor1CenterMask.png" class="gauge-layer" style="z-index: 3;">
+        
+        <!-- Layer 4: Needles (Pivot from the dead center of the 512x512 canvas) -->
+        <img src="/static/VorHorizontalNeedle.png" id="nav1-gs-needle" class="gauge-layer" style="z-index: 4; transform-origin: center center; transition: transform 0.2s ease-out;">
+        <img src="/static/VorVerticalNeedle.png" id="nav1-cdi-needle" class="gauge-layer" style="z-index: 5; transform-origin: center center; transition: transform 0.2s ease-out;">
+        
+        <!-- Layer 5: OBS Ring & Glass (Rotates with OBS knob) -->
+        <img src="/static/Vor1Bezel.png" id="nav1-obs" class="gauge-layer" style="z-index: 6; transform-origin: center center;">
+    </div>
+
+    <!-- VOR 2 -->
+    <div id="gauge-nav2" class="gauge-wrapper circular" style="top: 389px; left: 1401px; width: 263px; height: 262px;">
+        <img src="/static/VorBlackBackgroundMask.png" class="gauge-layer" style="z-index: 1;">
+        <img src="/static/Vor2OnOffMarker.png" id="nav2-tofrom" class="gauge-layer" style="z-index: 2; transition: transform 0.2s;">
+        <img src="/static/Vor2CenterMask.png" class="gauge-layer" style="z-index: 3;">
+        <img src="/static/VorVerticalNeedle.png" id="nav2-cdi-needle" class="gauge-layer" style="z-index: 4; transform-origin: center center; transition: transform 0.2s ease-out;">
+        <img src="/static/Vor2Bezel.png" id="nav2-obs" class="gauge-layer" style="z-index: 5; transform-origin: center center;">
+    </div>
+    <div id="gauge-adf" class="gauge-wrapper circular" style="top: 733px; left: 1408px; width: 257px; height: 257px;">
+        <!-- Layer 1: Center Background -->
+        <img src="/static/ADFCentreMask.png" class="gauge-layer" style="z-index: 1;">
+        
+        <!-- Layer 2: Fixed Compass Card -->
+        <img src="/static/ADFBezel.png" class="gauge-layer" style="z-index: 2;">
+        
+        <!-- Layer 3: Homing Needle (Rotates) -->
+        <img src="/static/ADFNeedle.png" id="adf-needle" class="gauge-layer" style="z-index: 3; transform-origin: center center; transition: transform 0.2s ease-out;">
+        
+        <!-- Layer 4: Orange Center Aircraft Marker (Pins the needle down) -->
+        <img src="/static/ADFOrangeCentreMarker.png" class="gauge-layer" style="z-index: 4;">
+    </div>
+    <div id="gauge-rpm" class="gauge-wrapper circular" style="top: 736px; left: 1093px; width: 259px; height: 259px;">
+        <!-- Layer 1: Absolute Black Background Mask -->
+        <img src="/static/TachBackgroundMask.png" class="gauge-layer" style="z-index: 1;">
+        
+        <!-- Layer 2: Hobbs Meter Window -->
+        <div id="hobbs-window" style="position: absolute; top: 63.5%; left: 24%; width: 52%; height: 14%; overflow: hidden; z-index: 2; display: flex; align-items: flex-start; background: #000;">
+            
+            <img src="/static/HobbsStripBlack.png" id="hobbs-1000" style="width: 20%; height: auto; flex-shrink: 0; transform: translateY(-4%);">
+            <img src="/static/HobbsStripBlack.png" id="hobbs-100"  style="width: 20%; height: auto; flex-shrink: 0; transform: translateY(-4%);">
+            <img src="/static/HobbsStripBlack.png" id="hobbs-10"   style="width: 20%; height: auto; flex-shrink: 0; transform: translateY(-4%);">
+            <img src="/static/HobbsStripBlack.png" id="hobbs-1"    style="width: 20%; height: auto; flex-shrink: 0; transform: translateY(-4%);">
+            
+            <img src="/static/HobbsStripWhite.png" id="hobbs-01"   style="width: 20%; height: auto; flex-shrink: 0; transform: translateY(-4%);">
+            
+        </div>
+
+        <!-- Layer 3: Faceplate (with the hole cut out) -->
+        <img src="/static/TachBezel.png" class="gauge-layer" style="z-index: 3;">
+        
+        <!-- Layer 4: RPM Needle -->
+        <img src="/static/TachNeedle.png" id="tach-needle" class="gauge-layer" style="z-index: 4; transform-origin: center center; transition: transform 0.2s ease-out;">
+    </div>
+
+    <!-- SYSTEM GAUGES -->
+<!-- OAT / VOLTS (Digital Gauge) -->
+    <div id="gauge-oat-volts" class="gauge-wrapper rectangular" style="top: 133px; left: 214px; width: 200px; height: 180px;">
+        <!-- Layer 1: Background Bezel -->
+        <img src="/static/DavtronBezel.png" class="gauge-layer" style="z-index: 1;">
+        
+        <!-- Layer 2: Top LCD Screen (OAT) -->
+        <div id="oat-display" style="position: absolute; top: 29%; left: 30%; width: 60%; height: 18%; z-index: 2; font-family: 'Courier New', monospace; font-size: 26px; font-weight: bold; color: #111; text-align: center; display: flex; align-items: center; justify-content: center;">--C</div>
+        
+        <!-- Layer 3: Bottom LCD Screen (Volts) -->
+        <div id="volts-display" style="position: absolute; top: 48%; left: 30%; width: 60%; height: 18%; z-index: 2; font-family: 'Courier New', monospace; font-size: 26px; font-weight: bold; color: #111; text-align: center; display: flex; align-items: center; justify-content: center;">--.-</div>
+    </div>
+
+<div id="gauge-fuel" class="gauge-wrapper rectangular" style="top: 381px; left: 3px; width: 184px; height: 184px;">
+    <!-- Layer 1: Background Plate -->
+    <img src="/static/FuelBackPlate.png" style="position: absolute; top: 0; left: 0; width: 100%; height: 100%; z-index: 1;">
+    <!-- Layer 2: Pivoting Needles -->
+    <img src="/static/SmallGaugesLeftNeedle.png" id="fuel-left-needle" style="position: absolute; top: 0; left: 0; width: 100%; height: 100%; z-index: 2; transform-origin: 2.93% 50%; transform: rotate(0deg);">
+    <img src="/static/SmallGuagesRightNeedle.png" id="fuel-right-needle" style="position: absolute; top: 0; left: 0; width: 100%; height: 100%; z-index: 2; transform-origin: 96.29% 50%; transform: rotate(0deg);">
+    <!-- Layer 3: Central Mask -->
+    <img src="/static/FuelFrontMask.png" style="position: absolute; top: 0; left: 0; width: 100%; height: 100%; z-index: 3;">
+</div>
+
+<div id="gauge-egt-ff" class="gauge-wrapper rectangular" style="top: 384px; left: 214px; width: 188px; height: 183px;">
+    <!-- Layer 1: Background Plate -->
+    <img src="/static/FuelFlowBackPlate.png" style="position: absolute; top: 0; left: 0; width: 100%; height: 100%; z-index: 1;">
+    
+    <!-- Red EGT Reference Bug (Static) -->
+    <img src="/static/EGNeedle.png" style="position: absolute; top: 0; left: 0; width: 100%; height: 100%; z-index: 2; transform-origin: 2.93% 50%; transform: rotate(-25deg);">
+    
+    <!-- White EGT Live Needle -->
+    <img src="/static/SmallGaugesLeftNeedle.png" id="egt-needle" style="position: absolute; top: 0; left: 0; width: 100%; height: 100%; z-index: 2; transform-origin: 2.93% 50%; transform: rotate(0deg);">
+    
+    <!-- Right Fuel Flow Needle -->
+    <img src="/static/SmallGuagesRightNeedle.png" id="fuelflow-needle" style="position: absolute; top: 0; left: 0; width: 100%; height: 100%; z-index: 2; transform-origin: 96.29% 50%; transform: rotate(0deg);">
+    
+    <!-- Layer 3: Central Mask -->
+    <img src="/static/FuelFlowFrontMask.png" style="position: absolute; top: 0; left: 0; width: 100%; height: 100%; z-index: 3;">
+</div>
+<div id="gauge-oil" class="gauge-wrapper rectangular" style="top: 646px; left: 3px; width: 183px; height: 183px;">
+    <!-- Layer 1: Background Plate -->
+    <img src="/static/OilBackPlate.png" style="position: absolute; top: 0; left: 0; width: 100%; height: 100%; z-index: 1;">
+    <!-- Layer 2: Pivoting Needles -->
+    <img src="/static/SmallGaugesLeftNeedle.png" id="oil-temp-needle" style="position: absolute; top: 0; left: 0; width: 100%; height: 100%; z-index: 2; transform-origin: 2.93% 50%; transform: rotate(0deg);">
+    <img src="/static/SmallGuagesRightNeedle.png" id="oil-press-needle" style="position: absolute; top: 0; left: 0; width: 100%; height: 100%; z-index: 2; transform-origin: 96.29% 50%; transform: rotate(0deg);">
+    <!-- Layer 3: Central Mask -->
+    <img src="/static/OilFrontMask.png" style="position: absolute; top: 0; left: 0; width: 100%; height: 100%; z-index: 3;">
+</div>
+
+<div id="gauge-vacuum-amps" class="gauge-wrapper rectangular" style="top: 643px; left: 210px; width: 194px; height: 186px;">
+    <!-- Layer 1: Background Plate -->
+    <img src="/static/VacAmpBackPlate.png" style="position: absolute; top: 0; left: 0; width: 100%; height: 100%; z-index: 1;">
+    <!-- Layer 2: Pivoting Needles -->
+    <img src="/static/SmallGaugesLeftNeedle.png" id="vac-needle" style="position: absolute; top: 0; left: 0; width: 100%; height: 100%; z-index: 2; transform-origin: 2.93% 50%; transform: rotate(0deg);">
+    <img src="/static/SmallGuagesRightNeedle.png" id="amp-needle" style="position: absolute; top: 0; left: 0; width: 100%; height: 100%; z-index: 2; transform-origin: 96.29% 50%; transform: rotate(0deg);">
+    <!-- Layer 3: Central Mask -->
+    <img src="/static/AmpVacFrontMask.png" style="position: absolute; top: 0; left: 0; width: 100%; height: 100%; z-index: 3;">
+</div>
+
+    <script>
+        // --- CALIBRATION LOGIC ---
+
+        const btnToggle = document.getElementById('toggle-calibration');
+        const btnExport = document.getElementById('export-layout');
+        let isCalibrationActive = false;
+        let isDragging = false;
+        let currentGauge = null;
+        let startX, startY, initialLeft, initialTop;
+
+        btnToggle.addEventListener('click', () => {
+            isCalibrationActive = !isCalibrationActive;
+            document.body.classList.toggle('calibration-active', isCalibrationActive);
+            
+            if (isCalibrationActive) {
+                btnToggle.innerText = 'Disable Calibration Mode';
+                btnToggle.className = 'btn btn-red';
+                btnExport.classList.remove('hidden');
+            } else {
+                btnToggle.innerText = 'Enable Calibration Mode';
+                btnToggle.className = 'btn btn-blue';
+                btnExport.classList.add('hidden');
+            }
+        });
+
+        document.addEventListener('mousedown', (e) => {
+            if (!isCalibrationActive) return;
+            const wrapper = e.target.closest('.gauge-wrapper');
+            if (wrapper) {
+                const rect = wrapper.getBoundingClientRect();
+                if (e.clientX > rect.right - 20 && e.clientY > rect.bottom - 20) return;
+
+                isDragging = true;
+                currentGauge = wrapper;
+                startX = e.clientX;
+                startY = e.clientY;
+                initialLeft = wrapper.offsetLeft;
+                initialTop = wrapper.offsetTop;
+                
+                document.querySelectorAll('.gauge-wrapper').forEach(el => el.style.zIndex = '1');
+                wrapper.style.zIndex = '100';
+            }
+        });
+
+        document.addEventListener('mousemove', (e) => {
+            if (!isDragging || !currentGauge) return;
+            const dx = e.clientX - startX;
+            const dy = e.clientY - startY;
+            currentGauge.style.left = `${initialLeft + dx}px`;
+            currentGauge.style.top = `${initialTop + dy}px`;
+        });
+
+        document.addEventListener('mouseup', () => {
+            isDragging = false;
+            currentGauge = null;
+        });
+
+        btnExport.addEventListener('click', () => {
+            const layout = {};
+            document.querySelectorAll('.gauge-wrapper').forEach(gauge => {
+                layout[gauge.id] = {
+                    top: gauge.style.top,
+                    left: gauge.style.left,
+                    width: gauge.style.width,
+                    height: gauge.style.height
+                };
+            });
+            
+            const displayBox = document.createElement('textarea');
+            displayBox.value = JSON.stringify(layout, null, 4);
+            displayBox.style.cssText = 'position:fixed; top:80px; right:20px; width:300px; height:500px; z-index:9999; color:black; padding:10px; font-family:monospace;';
+            document.body.appendChild(displayBox);
+            displayBox.select();
+            
+            const closeBtn = document.createElement('button');
+            closeBtn.innerText = "Close JSON";
+            closeBtn.className = "btn btn-red";
+            closeBtn.style.cssText = 'position:fixed; top:590px; right:20px; z-index:9999; width:300px;';
+            closeBtn.onclick = () => {
+                document.body.removeChild(displayBox);
+                document.body.removeChild(closeBtn);
+            };
+            document.body.appendChild(closeBtn);
+        });
+
+        // --- TELEMETRY LOGIC ---
+        const socket = io();
+
+        const asiNeedle = document.getElementById('airspeed-needle');
+        // (Replace the old attitudeInstrument and attitudePitch hooks)
+        const attitudeRollContainer = document.getElementById('attitude-roll-container');
+        const attitudeRollRing = document.getElementById('attitude-roll-ring');
+        const attitudePitchCard = document.getElementById('attitude-pitch-card');
+        const alt100sNeedle = document.getElementById('alt-100s-needle');
+        const alt1000sNeedle = document.getElementById('alt-1000s-needle');
+        const alt10000sNeedle = document.getElementById('alt-10000s-needle');
+        const altQnhRing = document.getElementById('alt-qnh-ring');
+        const turnAirplane = document.getElementById('turn-airplane');
+        const turnBallBg = document.getElementById('turn-ball-bg');
+        const nav1Obs = document.getElementById('nav1-obs');
+        const nav1ToFrom = document.getElementById('nav1-tofrom');
+        const nav1GsFlag = document.getElementById('nav1-gs-flag');
+        const nav1GsNeedle = document.getElementById('nav1-gs-needle');
+        const nav1CdiNeedle = document.getElementById('nav1-cdi-needle');
+        const adfNeedle = document.getElementById('adf-needle');
+        const tachNeedle = document.getElementById('tach-needle');
+        const fuelLeftNeedle = document.getElementById('fuel-left-needle');
+        const fuelRightNeedle = document.getElementById('fuel-right-needle');
+        const egtNeedle = document.getElementById('egt-needle');
+        const fuelFlowNeedle = document.getElementById('fuelflow-needle');
+        const oilTempNeedle = document.getElementById('oil-temp-needle');
+        const oilPressNeedle = document.getElementById('oil-press-needle');
+        const vacNeedle = document.getElementById('vac-needle');
+        const ampNeedle = document.getElementById('amp-needle');
+        const vsiNeedle = document.getElementById('vsi-needle');
+        const headingCard = document.getElementById('heading-card');
+        const headingBug = document.getElementById('heading-bug');
+        const oatDisplay = document.getElementById('oat-display');
+        const voltsDisplay = document.getElementById('volts-display');
+        const tasRing = document.getElementById('asi-tas-ring');
+
+        const nav2Obs = document.getElementById('nav2-obs');
+        const nav2ToFrom = document.getElementById('nav2-tofrom');
+        const nav2CdiNeedle = document.getElementById('nav2-cdi-needle');
+
+        const asiCalibration = [
+            [0, 0], [40, 28], [60, 70], [80, 115], [100, 160], 
+            [120, 190], [140, 240], [160, 260], [180, 305], [200, 340]
+        ];
+
+        // Tachometer Calibration: [RPM, Angle in Degrees]
+        // You will need to visually align these angles with the printed numbers on your TachBezel.png
+        const rpmCalibration = [
+            [0, -130],    // 0 RPM (Resting peg)
+            [500, -90],   // 5
+            [1000, -45],  // 10
+            [1500, 0],    // 15
+            [2000, 45],   // 20
+            [2500, 90],   // 25
+            [3000, 135],  // 30
+            [3500, 170]   // 35 (Past redline)
+        ];
+
+        function getGaugeAngle(value, table) {
+            if (value <= table[0][0]) return table[0][1];
+            let last = table.length - 1;
+            if (value >= table[last][0]) return table[last][1];
+            for (let i = 0; i < last; i++) {
+                let v1 = table[i][0], d1 = table[i][1];
+                let v2 = table[i+1][0], d2 = table[i+1][1];
+                if (value >= v1 && value <= v2) {
+                    let fraction = (value - v1) / (v2 - v1);
+                    return d1 + (fraction * (d2 - d1));
+                }
+            }
+            return 0;
+        }
+
+        const vsiCalibration = [
+            [-2000, -170], // Max descent
+            [-1500, -135],
+            [-1000, -90], 
+            [-500,  -45],  // 500 ft/min descent
+            [0,      0],   // Level flight (horizontal left)
+            [500,    45],  // 500 ft/min climb
+            [1000,   90],  
+            [1500,   135],
+            [2000,   170]  // Max climb
+        ];
+
+        const fuelFlowCalibration = [
+            [0, -40],   // Start of scale]
+            [5, -38],   // 0 to 5 takes up just the first mark
+            [10, -10],    // 10 gal/hr sits near horizontal
+            [15, 20],   // Spread across upper marks
+            [19, 35]    // End of scale
+        ];
+
+        const vacuumCalibration = [
+            [1.4, 20],  // Minimum scale limit
+            [1.9, -6], // Idle (Mark 4 ~ 1.41 ratio)
+            [2.4, -20],   // Full throttle (Mark 5 ~ 1.94 ratio)
+            [4.0, -35]    // Maximum scale limit
+        ];
+
+        const ampsCalibration = [
+            [-60, -35],  // Full discharge
+            [23, 0],      // Zero / Balanced (Center)
+            [30, 5],    // Normal charging
+            [60, 35]     // Full charge / Max output
+        ];
+        // --- NEW HELPER FUNCTION REQUIRED FOR SYSTEM GAUGES ---
+        function mapValueToAngle(value, dataMin, dataMax, angleMin, angleMax) {
+            value = Math.max(dataMin, Math.min(value, dataMax));
+            return ((value - dataMin) / (dataMax - dataMin)) * (angleMax - angleMin) + angleMin;
+        }
+
+        socket.on('telemetry', function(data) {
+            // --- AIRSPEED INDICATOR & TAS RING ---
+            if (data.airspeed !== undefined) {
+                // 1. Calculate the needle angle using Indicated Airspeed (IAS)
+                let iasAngle = getGaugeAngle(data.airspeed, asiCalibration); 
+                
+                // 2. Rotate the NEEDLE
+                if (asiNeedle) {
+                    asiNeedle.style.transform = `rotate(${iasAngle}deg)`;
+                }
+                
+                // 3. Rotate the TRUE AIRSPEED RING
+                if (data.tas !== undefined && tasRing) {
+                    let tasAngle = getGaugeAngle(data.tas, asiCalibration);
+                    
+                    // The offset is the difference between what the needle shows and true airspeed
+                    let ringOffset = iasAngle - tasAngle;
+                    tasRing.style.transform = `rotate(${ringOffset}deg)`;
+                }
+            }
+
+            // --- ALTIMETER ---
+            if (data.altitude !== undefined) {
+                // 100s Needle (1 full rotation every 1,000 feet)
+                if (alt100sNeedle) {
+                    let angle100s = (data.altitude % 1000) / 1000 * 360;
+                    alt100sNeedle.style.transform = `rotate(${angle100s}deg)`;
+                }
+                
+                // 1,000s Needle (1 full rotation every 10,000 feet)
+                if (alt1000sNeedle) {
+                    let angle1000s = (data.altitude % 10000) / 10000 * 360;
+                    alt1000sNeedle.style.transform = `rotate(${angle1000s}deg)`;
+                }
+                
+                // 10,000s Pointer (1 full rotation every 100,000 feet)
+                if (alt10000sNeedle) {
+                    let angle10000s = (data.altitude / 100000) * 360;
+                    alt10000sNeedle.style.transform = `rotate(${angle10000s}deg)`;
+                }
+            }
+
+            // --- QNH BAROMETRIC SETTING ---
+            if (data.baro !== undefined && altQnhRing) {
+                // Convert X-Plane's inHg (e.g., 29.92) to millibars (mb) for the math
+                let baroMb = data.baro * 33.8639;
+                
+                // Map the millibars to your exact custom angles
+                let qnhAngle = mapValueToAngle(baroMb, 950, 1070, 176, -156); 
+                altQnhRing.style.transform = `rotate(${qnhAngle}deg)`;
+            }
+
+            // Attitude
+            if (data.pitch !== undefined && data.roll !== undefined && attitudeRollContainer) {
+                attitudeRollContainer.style.transform = `rotate(${data.roll}deg)`;
+                attitudeRollRing.style.transform = `rotate(${data.roll}deg)`;
+                
+                // Because the HTML now handles the centering, the JS ONLY handles the pitch pixels
+                attitudePitchCard.style.transform = `translateY(${data.pitch * 3}px)`; 
+            }
+            // Turn Coordinator
+            if (data.turnRate !== undefined && turnAirplane) {
+                turnAirplane.style.transform = `rotate(${data.turnRate * 340}deg)`; 
+            }
+
+            if (data.slip !== undefined && turnBallBg) {
+                turnBallBg.style.transform = `translateX(${data.slip * -4}px)`; 
+            }
+            // --- VOR 1 ---
+            if (data.nav1_obs !== undefined && nav1Obs) {
+                nav1Obs.style.transform = `rotate(${-data.nav1_obs}deg)`; 
+            }
+            if (data.nav1_cdi !== undefined && nav1CdiNeedle) {
+                nav1CdiNeedle.style.transform = `rotate(${data.nav1_cdi * 15}deg)`; 
+            }
+            if (data.nav1_gs !== undefined && nav1GsNeedle) {
+                nav1GsNeedle.style.transform = `rotate(${data.nav1_gs * 15}deg)`; 
+            }
+            if (data.nav1_to_from !== undefined && nav1ToFrom) {
+                let toFromState1 = Math.round(data.nav1_to_from);
+                
+                let yOffset1 = 0; 
+                if (toFromState1 === 1) yOffset1 = -150; // TO
+                if (toFromState1 === 2 || toFromState1 === -1) yOffset1 = 150; // FROM
+                
+                nav1ToFrom.style.transform = `translateY(${yOffset1}px)`;
+                if (nav1GsFlag) {
+                    nav1GsFlag.style.transform = toFromState1 !== 0 ? `translateY(-150px)` : `translateY(0px)`;
+                }
+            }
+
+            // --- VOR 2 ---
+            if (data.nav2_obs !== undefined && nav2Obs) {
+                nav2Obs.style.transform = `rotate(${-data.nav2_obs}deg)`;
+            }
+            if (data.nav2_cdi !== undefined && nav2CdiNeedle) {
+                nav2CdiNeedle.style.transform = `rotate(${data.nav2_cdi * 15}deg)`;
+            }
+            if (data.nav2_to_from !== undefined && nav2ToFrom) {
+                let toFromState2 = Math.round(data.nav2_to_from);
+                
+                let yOffset2 = 0;
+                if (toFromState2 === 1) yOffset2 = -150; 
+                if (toFromState2 === 2 || toFromState2 === -1) yOffset2 = 150;
+                
+                nav2ToFrom.style.transform = `translateY(${yOffset2}px)`;
+            }
+            // --- ADF ---
+            if (data.adf_bearing !== undefined && adfNeedle) {
+                adfNeedle.style.transform = `rotate(${data.adf_bearing - 90}deg)`; 
+            }
+            // --- TACHOMETER ---
+            if (data.rpm !== undefined && tachNeedle) {
+                let rpmRot = getGaugeAngle(data.rpm, rpmCalibration); 
+                tachNeedle.style.transform = `rotate(${rpmRot}deg)`;
+            }
+
+            // --- 1. FUEL GAUGE ---
+            if (data.fuel_left !== undefined && fuelLeftNeedle) {
+                let fuelLeftAngle = mapValueToAngle(data.fuel_left, 0, 26, 35, -35); 
+                fuelLeftNeedle.style.transform = `rotate(${fuelLeftAngle}deg)`;
+            }
+            if (data.fuel_right !== undefined && fuelRightNeedle) {
+                let fuelRightAngle = mapValueToAngle(data.fuel_right, 0, 26, -35, 35); 
+                fuelRightNeedle.style.transform = `rotate(${fuelRightAngle}deg)`;
+            }
+
+            // --- 2. EGT / FUEL FLOW ---
+            if (data.egt !== undefined && egtNeedle) {
+                let egtFahrenheit = (data.egt * 1.8) + 32;
+                let egtAngle = mapValueToAngle(egtFahrenheit, 1000, 1600, 35, -35);
+                egtNeedle.style.transform = `rotate(${egtAngle}deg)`;
+            }
+            if (data.fuel_flow !== undefined && fuelFlowNeedle) {
+                let fuelFlowAngle = getGaugeAngle(data.fuel_flow, fuelFlowCalibration);
+                fuelFlowNeedle.style.transform = `rotate(${fuelFlowAngle}deg)`;
+            }
+
+            // --- 3. OIL TEMP / PRESS ---
+            if (data.oil_temp !== undefined && oilTempNeedle) {
+                let oilTempAngle = mapValueToAngle(data.oil_temp, 75, 245, 35, -35);
+                oilTempNeedle.style.transform = `rotate(${oilTempAngle}deg)`;
+            }
+            if (data.oil_press !== undefined && oilPressNeedle) {
+                let oilPressAngle = mapValueToAngle(data.oil_press, 0, 115, -35, 35);
+                oilPressNeedle.style.transform = `rotate(${oilPressAngle}deg)`;
+            }
+
+            // --- 4. VACUUM / AMPS ---
+            if (vacNeedle) {
+                if (data.vacuum !== undefined) {
+                    let vacAngle = getGaugeAngle(data.vacuum, vacuumCalibration);
+                    vacNeedle.style.transform = `rotate(${vacAngle}deg)`;
+                    console.log(`[DEBUG] Vacuum Raw: ${data.vacuum} -> Angle: ${vacAngle}°`);
+                } else {
+                    console.log("[DEBUG] data.vacuum is undefined");
+                }
+            }
+
+            if (ampNeedle) {
+                if (data.amps !== undefined) {
+                    let ampAngle = getGaugeAngle(data.amps, ampsCalibration);
+                    ampNeedle.style.transform = `rotate(${ampAngle}deg)`;
+                    console.log(`[DEBUG] Amps Raw: ${data.amps} -> Angle: ${ampAngle}°`);
+                } else {
+                    console.log("[DEBUG] data.amps is undefined");
+                }
+            }
+            // --- VSI ----
+            if (data.vsi !== undefined && vsiNeedle) {
+                let vsiRot = getGaugeAngle(data.vsi, vsiCalibration); 
+                vsiNeedle.style.transform = `rotate(${vsiRot}deg)`;
+            }
+
+            // --- HEADING INDICATOR ---
+            if (data.heading_mag !== undefined) {
+                if (headingCard) {
+                    // Rotate the compass card counter-clockwise as we turn right
+                    headingCard.style.transform = `rotate(${-data.heading_mag}deg)`;
+                }
+                
+                // If you add the autopilot heading bug later (e.g. data.heading_bug)
+                if (data.heading_bug !== undefined && headingBug) {
+                    let bugRotation = -(data.heading_mag - data.heading_bug);
+                    headingBug.style.transform = `rotate(${bugRotation}deg)`;
+                }
+            }
+
+            // --- OAT & VOLTS DIGITAL GAUGE ---
+            if (data.oat !== undefined && oatDisplay) {
+                // Round temperature to a whole number
+                oatDisplay.innerText = Math.round(data.oat) + 'C';
+            }
+            if (data.volts !== undefined && voltsDisplay) {
+                // Force volts to 1 decimal place (e.g., 28.0 or 14.1)
+                voltsDisplay.innerText = data.volts.toFixed(1);
+            }
+
+            // --- LIVE DIAGNOSTICS ---
+            if (data.nav2_obs !== undefined || data.nav1_to_from !== undefined) {
+                console.log(`VOR1 Flag: ${data.nav1_to_from} | VOR2 Flag: ${data.nav2_to_from} | VOR2 OBS: ${data.nav2_obs}`);
+            }
+            console.log(`Vac: ${data.vacuum} | Amps: ${data.amps} | FF: ${data.fuel_flow} | EGT: ${data.egt}`);
+            console.log(`VSI: ${data.vsi} | Vac: ${data.vacuum} | Amps: ${data.amps} | FF: ${data.fuel_flow} | EGT: ${data.egt}`);
+        });
+    </script>
+</body>
+</html>
